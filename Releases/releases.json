@@ -1,0 +1,30 @@
+{
+  "product": "OpenHaldex-C6",
+  "edition": "Gen5",
+  "releases": [
+    {
+      "version": "11.00.17.1",
+      "channel": "stable",
+      "date": "2026-12-04",
+      "ota": true,
+      "notes": "First Gen5 edition release, built on OpenHaldex-C6 11.00.17. Gen 5 0CQ only. Built-in Expert map, the mode from the first boot: full lock from 60 % throttle up to 100 mph, tapering to 50 % at 180 mph; under 60 % throttle the lock rises in a straight line from 0 %, so light throttle and car parks get little. CAN sleep rebuilt as a deep park: both CAN controllers stop and the chip sleeps until the next frame once the car's bus goes quiet; set up by itself the first time the car is left. Follow Handbrake on. Updates come from this fork; the official releases stay listed as the way back. A unit coming from another build gets the map and these settings once.",
+      "firmware": {
+        "path": "V11.00.17.1/firmware.bin",
+        "size": 1581856,
+        "sha256": "b5a2ecc0fa5dd6b9e116eb019b9da4788e41c4999e217ef2578988768c46962a"
+      },
+      "filesystem": {
+        "path": "V11.00.17.1/littlefs.bin",
+        "size": 458752,
+        "sha256": "f7dd583415521f535237d976c05837481fb14f8592415a10534840f76f2f3e6d"
+      },
+      "full_flash": {
+        "path": "V11.00.17.1/full-flash-0x0.bin",
+        "size": 4194304,
+        "sha256": "cc5be69d45756c32e5a82eb4d0ba08cacf8ce9ba1a856bd69ed6f31d8a62a93e"
+      },
+      "commit": "a23b48dccd5eb874cb007531b5a09eff21b90b7c"
+    }
+  ],
+  "latest": "11.00.17.1"
+}
