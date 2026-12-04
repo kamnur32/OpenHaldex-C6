@@ -8,6 +8,18 @@
   </a>
 </p>
 
+> ## OpenHaldex Gen5 edition (this fork, branch `gen5`)
+>
+> A version of OpenHaldex-C6 for the **Gen 5 0CQ (MQB)** Haldex only, aimed at plug and play:
+>
+> - **One built-in map**, on from the first boot (Expert): full lock from 60 % throttle up to 100 mph, tapering to 50 % at 180 mph. Below 60 % throttle the lock rises in a straight line from 0 %, so light throttle and car parks get little.
+> - **Low parked current**: CAN sleep sets itself up the first time the car is left, then the controller deep parks (both CAN controllers stopped, chip asleep) whenever the car's bus goes quiet.
+> - **OTA updates from this fork**: OTA tab → Check for updates. Releases are published by the cloud build to the [`gen5-ota`](https://github.com/kamnur32/OpenHaldex-C6/tree/gen5-ota) branch; the official releases stay listed as the way back.
+>
+> **Install.** New or erased board: flash `full-flash-0x0.bin` from the newest folder in [`gen5-ota/Releases`](https://github.com/kamnur32/OpenHaldex-C6/tree/gen5-ota/Releases) at address 0x0 (for example with [esptool-js](https://espressif.github.io/esptool-js/)). A controller already running OpenHaldex-C6: OTA tab → Update from Files, `littlefs.bin` (Filesystem) first, then `firmware.bin`, from the same folder.
+>
+> Release notes and how to make a release: [CHANGELOG-GEN5.md](CHANGELOG-GEN5.md). What the edition changes: [`include/OpenHaldexC6_gen5.h`](include/OpenHaldexC6_gen5.h) and the lines marked "Gen5 edition". Everything below is the upstream README.
+
 # OpenHaldex — ESP32‑C6 Haldex Controller
 
 <p align="center">
