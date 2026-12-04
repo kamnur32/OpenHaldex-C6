@@ -39,42 +39,39 @@ let _extBtnForceMode = false;
 let _forceModesPriority = 0;
 let _driveModeForce = false;                        // "Use Drive Mode to Force Mode" setting
 let _driveModeForceValues = DRIVE_MODE_DEFAULTS.slice(); // copy of the default table until /api/settings loads
-let _haldexGeneration = 1;
+// Gen5 edition: the 0CQ is the only generation this firmware runs (OpenHaldexC6_gen5.h)
+const GEN5_GENERATION = 50;
+let _haldexGeneration = GEN5_GENERATION;
 let _isStandalone = false;
 let _useCANifAvailable = false;
 let _disableController = false;
 const setIntervalDuration = 500; // set refresh duration (for quickly to poll ESP for data)
 
-var speedHeader = [0, 30, 60, 90, 120, 160, 180]; // default speed header (for x-axis)
-var throttleHeader = [0, 15, 30, 45, 60, 75, 90]; // default throttle header (for y-axis)
+// Gen5 edition: the built-in map (same numbers as OpenHaldexC6_gen5.h). Speeds in km/h:
+// 20, 40, 60, 80, 100 and 180 mph. Full lock from 60 % throttle up to 100 mph, tapering to
+// 50 % at 180 mph; under 60 % throttle a straight line from 0 % lock.
+var speedHeader = [0, 32, 64, 97, 129, 161, 290]; // default speed header (for x-axis)
+var throttleHeader = [0, 10, 20, 30, 40, 50, 60]; // default throttle header (for y-axis)
 
 const arrayColumns = speedHeader.length; // var for number of columns
 const arrayRows = throttleHeader.length; // var for number of rows
 
-var defaultSpeedHeader = [0, 30, 60, 90, 120, 160, 180]; // default speed header (for x-axis)
-var defaultThrottleHeader = [0, 15, 30, 45, 60, 75, 90]; // default throttle header (for y-axis)
+var defaultSpeedHeader = [0, 32, 64, 97, 129, 161, 290]; // default speed header (for x-axis)
+var defaultThrottleHeader = [0, 10, 20, 30, 40, 50, 60]; // default throttle header (for y-axis)
 
-// constant for default lock (for restoring settings)
+// constant for default lock (for restoring settings) - Gen5 edition: the built-in map
 const defaultLock = [
   [0, 0, 0, 0, 0, 0, 0],
-  [100, 50, 20, 15, 10, 5, 0],
-  [100, 60, 30, 20, 15, 10, 0],
-  [100, 70, 40, 30, 15, 15, 10],
-  [100, 90, 60, 60, 30, 20, 10],
-  [100, 100, 80, 70, 50, 30, 15],
-  [100, 100, 100, 80, 60, 50, 40],
+  [17, 17, 17, 17, 17, 17, 8],
+  [33, 33, 33, 33, 33, 33, 17],
+  [50, 50, 50, 50, 50, 50, 25],
+  [67, 67, 67, 67, 67, 67, 33],
+  [83, 83, 83, 83, 83, 83, 42],
+  [100, 100, 100, 100, 100, 100, 50],
 ];
 
-// variable for current lock (to be used / traced)
-var currentLock = [
-  [0, 0, 0, 0, 0, 0, 0],
-  [0, 0, 0, 0, 0, 0, 0],
-  [0, 0, 5, 5, 5, 5, 5],
-  [0, 5, 10, 80, 80, 80, 80],
-  [10, 20, 30, 40, 40, 40, 40],
-  [10, 20, 30, 40, 40, 40, 40],
-  [10, 20, 30, 40, 40, 40, 40],
-];
+// variable for current lock (to be used / traced) - the built-in map until /api/settings answers
+var currentLock = defaultLock.map((row) => row.slice());
 
 // Expert PT (pass-through) cells (V11.00.12): same 7x7 layout as currentLock, 1 = PT.
 // A PT cell keeps its number in currentLock, so clearing PT brings it back.
@@ -3535,21 +3532,27 @@ function initWifi() {
 // so nothing changes on screen. The choice is kept in this browser only.
 const UPD_OFFICIAL = { repo: "Forbes-Automotive/OpenHaldex-C6", label: "Forbes Automotive (official)" };
 // e.g. { repo: "someone/OpenHaldex-C6", label: "someone's fork", site: "someone.github.io/OpenHaldex-C6" }
-const UPD_FORK = null;
+// Gen5 edition: its releases are published by the cloud build (.github/workflows/build.yml)
+// to their own branch, so the code branches never carry binaries and an upstream merge can
+// never put an official image in this list. branch / dir are optional (default main / Releases).
+const UPD_FORK = { repo: "kamnur32/OpenHaldex-C6", label: "OpenHaldex Gen5 edition", branch: "gen5-ota", dir: "Releases" };
 const UPD_SOURCE_KEY = "otaUpdateSource";
 let updSource = UPD_FORK ? "fork" : "official";
 const UPD_BRANCH = "main";
-function updRepo() { return (updSource === "fork" && UPD_FORK ? UPD_FORK : UPD_OFFICIAL).repo; }
+function updSrc() { return updSource === "fork" && UPD_FORK ? UPD_FORK : UPD_OFFICIAL; }
+function updRepo() { return updSrc().repo; }
+function updBranch() { return updSrc().branch || UPD_BRANCH; }
+function updDir() { return updSrc().dir || "Releases"; }
 // True only on a fork build with the official source picked: installing from
 // there switches back to the official firmware rather than updating the fork.
 function updSwitchingToOfficial() { return !!UPD_FORK && updSource === "official"; }
 function updMirrors() {
   return [
-    { name: "GitHub", base: "https://raw.githubusercontent.com/" + updRepo() + "/" + UPD_BRANCH + "/Releases/" },
-    { name: "jsDelivr", base: "https://cdn.jsdelivr.net/gh/" + updRepo() + "@" + UPD_BRANCH + "/Releases/" },
+    { name: "GitHub", base: "https://raw.githubusercontent.com/" + updRepo() + "/" + updBranch() + "/" + updDir() + "/" },
+    { name: "jsDelivr", base: "https://cdn.jsdelivr.net/gh/" + updRepo() + "@" + updBranch() + "/" + updDir() + "/" },
   ];
 }
-function updDirApi() { return "https://api.github.com/repos/" + updRepo() + "/contents/Releases?ref=" + UPD_BRANCH; }
+function updDirApi() { return "https://api.github.com/repos/" + updRepo() + "/contents/" + updDir() + "?ref=" + updBranch(); }
 // Update channel. Everything is published on one branch - main is the live
 // development branch and Releases/ holds the stable-ish cut - so the channel
 // changes which builds are *offered*, not where they are fetched from.
@@ -4565,6 +4568,9 @@ function initBackupRestore() {
     ]);
     if (!cur) { stopWith("Couldn't reach the controller"); return; }
     const newGen = typeof s.haldexGeneration === "number" ? s.haldexGeneration : cur.haldexGeneration;
+    if (newGen !== GEN5_GENERATION) {
+      stopWith("This backup is for generation " + newGen + " - the Gen5 edition runs the Gen 5 0CQ only"); return;
+    }
     const genChanges = newGen !== cur.haldexGeneration;
     // Into or out of Volvo P2 (Pre-Facelift) the CAN speed changes and the
     // controller restarts 2 s later: that generation goes in LAST, and the

@@ -2,7 +2,10 @@
 #include <OpenHaldexC6_defs.h>
 
 // Current firmware version
-#define FW_VERSION "11.00.17" // also bump data/version.json ("fs")
+#define FW_VERSION "11.00.17.1" // also bump data/version.json ("fs") and add the release to CHANGELOG-GEN5.md
+// Gen5 edition numbering: the upstream version it is built on, then the edition's own
+// release number (11.00.17.1, .2 ... then 11.00.18.1 after an upstream merge). The OTA
+// page compares every part, so this always counts as newer than the upstream base.
 
 // Hardware (PCB) version shown in System Info. One board so far; when a second
 // one exists, readBoardRev() (OpenHaldexC6_defs.h, not written yet) picks it.
@@ -1145,6 +1148,21 @@ V11.00.17 + deep park (local change on branch mini-deep-park, 2026-12-03; FW_VER
         - /api/settings: lpParks, lpParkedS, lpProbeWakes (parks the probe ended = the wake line missed a
           frame; should stay 0).
         - The CAN_RX edge ISRs, canWakeRequest and the 2 s notification wait are gone.
+
+V11.00.17.1 - Gen5 edition, first release (kamnur32/OpenHaldex-C6, branch gen5, 2026-12-04)
+        - Gen 5 0CQ only (OpenHaldexC6_gen5.h): any other saved generation becomes the 0CQ at boot
+          (its learn table is dropped); isSupportedGeneration() takes 50 only, so the web page, the
+          gauges and the serial lab can't pick another one.
+        - Built-in Expert map, the mode from the first boot: full lock at 60 % throttle and over up to
+          100 mph (161 km/h), tapering straight down to 50 % at 180 mph (290 km/h); under 60 % a
+          straight line from 0 % lock at a closed throttle. Axes 0-60 % / 0-290 km/h.
+        - Defaults: Follow Handbrake on, CAN Sleep (Aggressive) on, sleep auto-setup armed (no question
+          on the web page). A unit coming from another build gets these once ("g5ed" < GEN5_DEFAULTS_REV),
+          with the speed / throttle cut-offs cleared; anything changed afterwards is kept.
+        - WiFi TX power is no longer trimmed with Aggressive sleep (WiFi is off while parked anyway;
+          the trim only shortened the range of the home WiFi bridge used for OTA).
+        - OTA: the update page lists this fork's releases (branch gen5-ota), with the official
+          releases as the way back.
 */
 
 

@@ -157,7 +157,10 @@ void startSoftAP()
   softAPLocalOnly();
   WiFi.setSleep(false);
   // Aggressive sleep: trim AP TX power to reduce active-WiFi current.
-  if (canSleepAggressive)
+  // Gen5 edition: not done. WiFi only runs while the car is awake (it is off when parked),
+  // so the trim saved nothing on the battery and cut the range of the home WiFi bridge
+  // that OTA updates go through.
+  if (canSleepAggressive && !GEN5_EDITION)
   {
     WiFi.setTxPower(WIFI_POWER_8_5dBm);
   }

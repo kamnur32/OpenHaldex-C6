@@ -96,7 +96,7 @@ float receivedOilTemp = 0.0f;     // engine oil temperature (degC), from PQ Komb
 uint32_t lastCoolantMs = 0;       // last valid coolant reading; 0 = never
 uint32_t lastEcuCoolantMs = 0;    // last valid Motor_2 coolant; 0 = never
 uint32_t lastOilMs = 0;           // last valid oil reading; 0 = never
-uint8_t haldexGeneration = 1; // Gen1 until the saved one loads. Was unset (0): the first-boot save in readEEP wrote that 0 (2026-12-01)
+uint8_t haldexGeneration = GEN5_GENERATION; // Gen5 edition: 0CQ, the only one this build runs (upstream: Gen1 until the saved one loads)
 uint8_t tcForceModeValue     = 2; // default 50:50
 uint8_t hazardForceModeValue = 2; // default 50:50
 uint8_t extBtnForceModeValue = 2; // default 50:50
@@ -115,7 +115,7 @@ bool broadcastOpenHaldexOverCAN = true;
 bool disableController = false;
 bool followBrake = false;
 bool invertBrake = false;
-bool followHandbrake = false;
+bool followHandbrake = true; // Gen5 edition: on - our ESP_14 request makes the 0CQ ignore its own handbrake input, so we open the clutch for it (upstream: off)
 bool followABS = true; // V11.00.0: open the clutch while the ABS is braking (the Haldex's own safety); off = our lock overrules the ABS
 
 // Volvo P1 standalone lock settings (V11.00.1) - see defs.h
@@ -479,7 +479,7 @@ const FrameEditBlock frameEditBlocks[] = {
 const uint16_t frameEditBlockCount = sizeof(frameEditBlocks) / sizeof(frameEditBlocks[0]);
 
 bool canSleepEnabled = true;
-bool canSleepAggressive = false; // opt-in: deep park (CAN off, chip light-sleeping) + DFS floor 10MHz + low WiFi TX power
+bool canSleepAggressive = true; // Gen5 edition: on (upstream: opt-in) - deep park (CAN off, chip light-sleeping) + DFS floor 10MHz
 bool benchMode = false;          // opt-in: hold WiFi up on the bench until real CAN traffic is seen
 bool bleEnabled = true;          // BLE link to the DashCAN app
 uint32_t blePasskey = 0;         // 0 = not made yet; setupBLE() generates one
@@ -487,7 +487,7 @@ uint32_t lpParkCount = 0;      // deep park statistics since boot (see OpenHalde
 uint32_t lpParkedSeconds = 0;
 uint32_t lpProbeWakeCount = 0;
 uint16_t lpWakeThresholdFps = 1100; // wake threshold fps; default 1100 — user adjustable via UI
-uint8_t sleepCalState = SLEEP_CAL_NONE;
+uint8_t sleepCalState = SLEEP_CAL_ARMED; // Gen5 edition: armed from the first boot, no question asked (upstream: offered by the web page)
 uint16_t sleepCalAvgFps = 0;
 
 bool otaUpdate = false;
@@ -589,7 +589,7 @@ volatile uint32_t lastCANChassisTick = 0;
 volatile uint32_t lastCANHaldexTick = 0;
 uint32_t canHealthTimeoutMs = 1000;
 
-uint8_t lastMode = 0;
+uint8_t lastMode = MODE_EXPERT; // Gen5 edition: the built-in map from the first boot (upstream: 0 = Stock)
 uint8_t disableThrottle = 0;
 uint16_t disengageUnderSpeed = 0;
 uint16_t disengageAboveSpeed = 0;
@@ -612,16 +612,10 @@ uint8_t forceModesPriority = 0; // 0=Haz>TC>Ext, 1=TC>Haz>Ext, 2=Haz>Ext>TC, 3=T
 
 // setup - main inputs
 
-uint16_t speedArray[speedArrayCount] = {0, 30, 60, 90, 120, 160, 180};
-uint8_t throttleArray[throttleArrayCount] = {0, 15, 30, 45, 60, 75, 90};
-uint8_t lockArray[throttleArrayCount][speedArrayCount] = {
-    {0, 0, 0, 0, 0, 0, 0},
-    {0, 0, 0, 0, 0, 0, 0},
-    {5, 5, 5, 5, 5, 40, 40},
-    {40, 40, 40, 40, 40, 40, 40},
-    {80, 80, 80, 80, 80, 80, 80},
-    {80, 80, 80, 80, 80, 80, 80},
-    {80, 80, 80, 80, 80, 80, 80}};
+// Gen5 edition: the built-in map (OpenHaldexC6_gen5.h) - first boot, and once on a unit coming from another build
+uint16_t speedArray[speedArrayCount] = GEN5_SPEED_AXIS_KMH;
+uint8_t throttleArray[throttleArrayCount] = GEN5_THROTTLE_AXIS_PCT;
+uint8_t lockArray[throttleArrayCount][speedArrayCount] = GEN5_LOCK_MAP;
 uint64_t lockPTMask = 0; // Expert PT cells (V11.00.12): none by default
 
 // Steering-angle lock-scale curve: angle breakpoints (deg) -> lock multiplier (%).
@@ -1183,6 +1177,9 @@ bool isVolvoOrSaabGeneration(uint8_t generation)
 // here: it is untested and only reachable from the serial lab for bench work.
 bool isSupportedGeneration(uint8_t generation)
 {
+#if GEN5_EDITION
+  return generation == GEN5_GENERATION; // Gen5 edition: the 0CQ only - the web page, gauges and serial lab can't pick another
+#endif
   switch (generation)
   {
   case 1:

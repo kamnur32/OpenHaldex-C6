@@ -15,6 +15,7 @@
 // for CAN IDs - to make code easier
 #include <OpenHaldexC6_canID.h>
 #include <OpenHaldexC6_ver.h>
+#include <OpenHaldexC6_gen5.h> // Gen5 edition: its generation, defaults and built-in map
 
 #include <OpenHaldexC6_led.h>              // for RGB LED (single WS2812, replaces Freenove lib - see header)
 #include <Preferences.h>                   // for eeprom/remember settings

@@ -111,6 +111,50 @@ static void migrateSettingsToV11()
   DEBUG("EEPROM - upgraded saved settings to V11.00.0!");
 }
 
+// Gen5 edition: the edition's own defaults (OpenHaldexC6_gen5.h). A fresh unit already
+// has them (the globals start on them and the first-run branch saves them); a unit
+// that comes over from another build gets them once here: the built-in map in Expert,
+// Follow Handbrake on, CAN sleep on and its auto-setup armed, and none of the speed /
+// throttle cut-offs that would hold the map off. Saved straight away, so a power cut
+// before the next periodic save can't leave the unit half-converted.
+static void applyGen5EditionDefaults()
+{
+  static const uint16_t speeds[speedArrayCount] = GEN5_SPEED_AXIS_KMH;
+  static const uint8_t throttles[throttleArrayCount] = GEN5_THROTTLE_AXIS_PCT;
+  static const uint8_t lock[throttleArrayCount][speedArrayCount] = GEN5_LOCK_MAP;
+  memcpy(speedArray, speeds, sizeof(speedArray));
+  memcpy(throttleArray, throttles, sizeof(throttleArray));
+  memcpy(lockArray, lock, sizeof(lockArray));
+  lockPTMask = 0;            // no pass-through cells: the map decides everywhere
+  lastMode = MODE_EXPERT;    // the built-in map
+  disableThrottle = 0;       // Minimum Throttle Before Lock: off (the map starts at 0 % lock)
+  state.pedalThreshold = 0;
+  disengageUnderSpeed = 0;   // Disengage Under Speed: off
+  disengageAboveSpeed = 0;   // Disengage Above Speed: off (the map tapers to 50 % instead)
+  followHandbrake = true;    // the 0CQ ignores its own handbrake input while we send ESP_14
+  canSleepEnabled = true;
+  canSleepAggressive = true; // deep park when the car is left
+  if (sleepCalState != SLEEP_CAL_DONE)
+  {
+    sleepCalState = SLEEP_CAL_ARMED; // measure the parked bus once, no question asked
+  }
+
+  pref.putBytes("speedArray", (byte *)(&speedArray), sizeof(speedArray));
+  pref.putBytes("throttleArray", (byte *)(&throttleArray), sizeof(throttleArray));
+  pref.putBytes("lockArray", (byte *)(&lockArray), sizeof(lockArray));
+  pref.putULong64("lockPT", lockPTMask);
+  pref.putUChar("lastMode", lastMode);
+  pref.putUChar("disableThrottle", disableThrottle);
+  pref.putUShort("disengageUSpeed", disengageUnderSpeed);
+  pref.putUShort("disengageASpeed", disengageAboveSpeed);
+  pref.putBool("followHandbrake", followHandbrake);
+  pref.putBool("canSleepEn", canSleepEnabled);
+  pref.putBool("canSleepAggr", canSleepAggressive);
+  pref.putUChar("sleepCal", sleepCalState);
+  pref.putUChar("g5ed", GEN5_DEFAULTS_REV); // done - not again until the defaults revision goes up
+  DEBUG("EEPROM - Gen5 edition defaults installed (rev %u)", (unsigned)GEN5_DEFAULTS_REV);
+}
+
 // Generations whose lock request (what a given lock % sends) changed in the 2026-11-27 lock-path fixes: a learn
 // table recorded before maps the OLD request, so the "lp1127" one-off clears it.
 static bool lockRequestChangedGeneration(uint8_t generation)
@@ -221,6 +265,8 @@ void readEEP() // function to read stored preferences into runtime variables
     pref.putBytes("feMask", frameEditMask, sizeof(frameEditMask));                    // save frame-edit masks (defaults)
     pref.putBytes("feMaskSA", frameEditMaskSA, sizeof(frameEditMaskSA));              // save standalone frame-edit masks (defaults)
     pref.putBool("v11Mig", true);                                                     // fresh install already has the V11 defaults - skip the V11 upgrade (it would clear a learn table made before the next boot)
+    pref.putUChar("g5ed", GEN5_DEFAULTS_REV);                                         // Gen5 edition: the globals above already are the edition defaults
+    state.mode = (openHaldexMode_t)lastMode;                                          // Gen5 edition: start in the built-in map (Expert) from the first boot
   } // end if first run
   else // normal run: load stored values
   {
@@ -289,11 +335,15 @@ void readEEP() // function to read stored preferences into runtime variables
     // haldexGeneration had no starting value. 0 has no frame blocks: OEM mode passed the car's frames untouched
     // (no pump with the engine off), standalone sent no Gen1 bus, the Frame Editing card said "Not available",
     // and the web dropdown still showed Gen1. Anything not in the list (42 = serial-lab bench only) -> Gen1, saved.
-    if (!isSupportedGeneration(haldexGeneration) && haldexGeneration != 42)
+    // Gen5 edition: this build runs the 0CQ only, so any other saved generation becomes it. A learn table
+    // made on another generation's unit doesn't fit the 0CQ - it is dropped (run Learn again if wanted).
+    if (!isSupportedGeneration(haldexGeneration))
     {
-      DEBUG("EEPROM - saved generation %u is not valid, set to Gen1", (unsigned)haldexGeneration);
-      haldexGeneration = 1;
+      DEBUG("EEPROM - saved generation %u is not this build's, set to Gen5 0CQ", (unsigned)haldexGeneration);
+      haldexGeneration = GEN5_GENERATION;
       pref.putUChar("haldexGen", haldexGeneration);
+      haldexLearnTableValid = false;
+      pref.putBool("learnOK", false);
     }
     udsApplyDefaultIds(); // UDS pair follows the generation from boot (0x71E/0x788 for the VAQ), not only once the poller connects
     // V11.00.14: a unit still on the old one-for-all geometry (Audi TT Mk3, also
@@ -520,6 +570,13 @@ void readEEP() // function to read stored preferences into runtime variables
     {
       pref.putBytes("feMask", frameEditMask, sizeof(frameEditMask));       // persist missing normal defaults
       pref.putBytes("feMaskSA", frameEditMaskSA, sizeof(frameEditMaskSA)); // persist missing standalone defaults
+    }
+
+    // Gen5 edition: a unit coming from another build (or from an older revision of the
+    // edition defaults) gets them once - before lastMode is turned into the mode below.
+    if (pref.getUChar("g5ed", 0) < GEN5_DEFAULTS_REV)
+    {
+      applyGen5EditionDefaults();
     }
 
     switch (lastMode) // map stored lastMode to runtime enum

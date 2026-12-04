@@ -8,7 +8,7 @@
     <meta http-equiv="Pragma" content="no-cache">
     <meta http-equiv="Expires" content="0">
 
-    <title>OpenHaldex-C6</title>
+    <title>OpenHaldex Gen5</title>
     <link rel="stylesheet" href="style.css?v=20261122b">
 
     <!-- Favicons -->
@@ -31,7 +31,7 @@
 <body>
     <div class="container">
         <header class="topbar">
-            <h1>OpenHaldex-C6</h1>
+            <h1>OpenHaldex Gen5</h1>
             <div class="status-bar">
                 <!--<span class="status-badge" id="wsStatus">Connecting...</span>-->
                 <span class="status-badge" id="modeStatus">--</span>
@@ -450,23 +450,12 @@
         <div class="page" id="settings-page">
             <section class="card">
                 <h2>Haldex Generation</h2>
-                <select id="haldexGeneration" class="input-select">
-                    <option value="1">Generation 1</option>
-                    <option value="2">Generation 2</option>
-                    <option value="21">Generation 2 - Volvo P2 (Pre-Facelift)</option>
-                    <option value="3">Generation 3 - Volvo P2 (Facelift)</option>
-                    <option value="31">Generation 3 - Volvo P1 (S40 / V50)</option>
-                    <option value="4">Generation 4</option>
-                    <option value="41">Generation 4 - GM (Vauxhall / Opel)</option>
-                    <option value="43">Generation 4 - Volvo (P3)</option>
-                    <option value="44">Generation 4 - SAAB 9-3 XWD</option>
-                    <option value="45">Generation 4 - Ford Kuga (Mk1)</option>
-                    <option value="46">Generation 4 - Land Rover (Freelander 2 / Evoque) - untested</option>
+                <!-- Gen5 edition: the 0CQ is the only generation this firmware runs -->
+                <select id="haldexGeneration" class="input-select" disabled>
                     <option value="50">Generation 5 (0CQ)</option>
-                    <option value="52">Generation 5 (0CQ VAQ)</option>
-                    <option value="51">Generation 5 (0AY)</option>
-                    <option value="53">Generation 5 - Volvo (SPC 31380867)</option>
                 </select>
+                <p class="hint">Gen5 edition: built for the Gen 5 0CQ (MQB) only. For any other Haldex, switch to the
+                    official OpenHaldex-C6 firmware on the OTA tab.</p>
                 <p class="hint" id="genVolvoSaabHint" style="display:none;">Volvo and SAAB support is new: standalone only, with starting values to be confirmed from logs. CAN bus: <span id="canSpeedKbps">--</span> kbit/s. Changing to or from Volvo P2 (Pre-Facelift) switches the bus speed and restarts the controller.</p>
                 <p class="hint" id="genLandRoverHint" style="display:none;">Land Rover (Freelander 2 BH52 / Evoque BJ32) is untested: no car log yet, built from the Haldex unit's own firmware. One setting covers both cars. Lock is sent as the DSC's direct torque request; engagement shows the torque the unit commands (not measured).</p>
             </section>
@@ -974,6 +963,7 @@
             <section class="card">
                 <h2>Expert Editor</h2>
                 <p class="hint">Tap a cell to edit its lock %. Long-press a cell to make it <strong>PT</strong> (pass-through): in that area the car's own Haldex strategy is used, the same as Stock. Long-press it again to bring its number back. In Standalone there's no car strategy to pass through, so PT = 0 %.</p>
+                <p class="hint">Gen5 edition built-in map (Restore Defaults brings it back): full lock from 60 % throttle up to 100 mph (161 km/h), tapering to 50 % at 180 mph (290 km/h); under 60 % throttle the lock rises in a straight line from 0 %, so light throttle and car parks get little. Speed columns are 20, 40, 60, 80, 100 and 180 mph.</p>
 
                 <div class="map-container">
                     <div class="map-axis-label-y">Throttle %</div>
@@ -1447,7 +1437,7 @@
             </section>
         </div>
 
-        <script src="./app.js?v=20261122b" type="text/javascript"></script>
+        <script src="./app.js?v=20261204g5" type="text/javascript"></script>
         <!-- The device now serves app.js/style.css with Cache-Control: no-cache
              (ETag revalidation), so this ?v= no longer needs bumping. It was
              changed once to escape the year-long cache older builds handed out. -->
