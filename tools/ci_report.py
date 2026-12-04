@@ -16,8 +16,10 @@ import re
 import sys
 
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-INTERESTING = re.compile(r"error|undefined reference|fatal|FAILED|No such file|not found|denied|Traceback|Exception",
-                         re.IGNORECASE)
+# compiler / linker / SCons / Python / git failures - specific enough to skip the many
+# build lines that only name a file with "error" in it
+INTERESTING = re.compile(r"\berror:|fatal error|undefined reference|\bError\b|\*\*\* |Traceback|"
+                         r"[A-Za-z]+Error\b|FAILED|No such file|denied|not found|fatal:")
 MAX_CHARS = 3500  # keep each annotation well under GitHub's limits
 
 
@@ -50,6 +52,14 @@ def main():
         steps = {}
     outcomes = {k: v.get("outcome", "?") for k, v in steps.items()}
     emit("notice", "Step outcomes", ["%s: %s" % kv for kv in outcomes.items()] or ["(no step ids)"])
+
+    # a step that retried keeps its first attempt as <id>-first.log: say why it retried
+    if os.path.isdir(logdir):
+        for name in sorted(os.listdir(logdir)):
+            if name.endswith("-first.log"):
+                lines = read_log(os.path.join(logdir, name)) or []
+                hits = [l for l in lines if INTERESTING.search(l)]
+                emit("notice", name + " - why it retried", (hits[:15] or lines[-15:]))
 
     failed = [k for k, v in outcomes.items() if v == "failure"]
     reported = False

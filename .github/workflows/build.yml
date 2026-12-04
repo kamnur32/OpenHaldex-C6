@@ -30,6 +30,9 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: write # only the OTA publish step writes (to gen5-ota, on a push to gen5)
+    defaults:
+      run:
+        shell: bash # -eo pipefail: a failure inside "... | tee log" fails the step
 
     steps:
       - uses: actions/checkout@v4
@@ -38,10 +41,12 @@ jobs:
         with:
           python-version: "3.12"
 
-      # The platform, toolchain and the libraries custom_sdkconfig rebuilds (~2 GB,
-      # the slow part of a first build) are kept between runs.
-      - name: Cache PlatformIO
-        uses: actions/cache@v4
+      # The platform, toolchain and the Arduino libraries custom_sdkconfig rebuilds
+      # (~2 GB, most of a first build's time) are kept between runs. Saved as soon as
+      # the firmware has built, so a later step failing doesn't throw that work away.
+      - name: Restore PlatformIO
+        id: cache
+        uses: actions/cache/restore@v4
         with:
           path: ~/.platformio
           key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
@@ -58,11 +63,27 @@ jobs:
       - name: Use the default PlatformIO folder
         run: sed -i '/^core_dir[[:space:]]*=/d' platformio.ini
 
+      # The first build on a fresh PlatformIO folder compiles the Arduino libraries
+      # (custom_sdkconfig) and then wipes the project's build folder, which ends that
+      # build as FAILED (SCons can't write its .sconsign file). The second one builds
+      # the firmware against the new libraries.
       - name: Build firmware
         id: fw
         run: |
           echo "::add-matcher::.github/gcc-problem-matcher.json"
-          pio run -e esp32c6 2>&1 | tee logs/fw.log
+          if ! pio run -e esp32c6 2>&1 | tee logs/fw.log || [ ! -f .pio/build/esp32c6/firmware.bin ]; then
+            mv logs/fw.log logs/fw-first.log
+            echo "::notice title=Build firmware::first build ended without firmware.bin - building once more"
+            pio run -e esp32c6 2>&1 | tee logs/fw.log
+          fi
+          test -f .pio/build/esp32c6/firmware.bin
+
+      - name: Save PlatformIO
+        if: steps.fw.outcome == 'success' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.platformio
+          key: ${{ steps.cache.outputs.cache-primary-key }}
 
       - name: Build web UI image
         id: fs
