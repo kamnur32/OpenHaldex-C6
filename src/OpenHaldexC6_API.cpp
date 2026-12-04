@@ -865,6 +865,9 @@ static void settingsOutgoing(AsyncWebServerRequest *request)
     data["lpWakeThresholdFps"] = lpWakeThresholdFps;
     data["sleepCalState"] = sleepCalState;
     data["sleepCalAvgFps"] = sleepCalAvgFps;
+    data["lpParks"] = lpParkCount;          // deep parks since boot (CAN Sleep (Aggressive))
+    data["lpParkedS"] = lpParkedSeconds;    // seconds spent deep parked since boot
+    data["lpProbeWakes"] = lpProbeWakeCount; // parks the 20 s probe ended, not the CAN_RX wake (should stay 0)
 
     data["analyzerMode"] = analyzerMode;
     data["analyzerSerial"] = analyzerSerial;

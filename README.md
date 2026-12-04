@@ -459,6 +459,7 @@ OpenHaldex C6 is designed to live on a **permanent +12 V** feed without flatteni
 | State | Current |
 |---|---|
 | Sleeping (car off, WiFi off, CAN quiet) | **~14 mA** |
+| Deep parked (CAN Sleep (Aggressive), both buses silent) | well under 1 mA expected, plus an RGB LED's own idle current on boards that have one — not yet measured |
 | Awake (CAN activity detected *or* WiFi client connected) | **~50 mA** |
 
 There are three layers of power saving. Each layer builds on the previous one and all are configured from the **Settings** page.
@@ -489,14 +490,17 @@ This mode gives the majority of power savings for most installs and is the recom
 
 ### Layer 3 — CAN Sleep (Aggressive) *(optional, builds on Layer 2)*
 
-Enable **CAN Sleep (Aggressive)** in Settings — everything from Layer 2 remains active, plus:
+Enable **CAN Sleep (Aggressive)** in Settings — everything from Layer 2 remains active, plus a **deep park**:
 
-- **The CAN transceiver chips are completely shut down** (standby pin asserted). This eliminates the ~10 mA standby draw per transceiver.
-- The CPU minimum clock drops to **10 MHz**.
-- WiFi AP transmit power is trimmed to reduce active-client current.
-- Wake is **interrupt-driven**: a GPIO ISR on each CAN_RX line fires on the first bus edge and re-enables the transceivers within microseconds. 
+- Once WiFi and Bluetooth are off and **both buses have been silent for 10 s**, both CAN controllers stop, **both CAN transceivers go to standby** (standby pin held high) and the **whole ESP32-C6 light-sleeps** with every task frozen — no periodic wake-ups.
+- The first frame on either bus wakes it: a transceiver in standby pulls its RX line low, which is a light-sleep wake source. CAN is live again within a few milliseconds and the module waits up to 250 ms for a frame — one keeps it awake, none sends it straight back to sleep. A 20 s timer does a 40 ms look as a safety net.
+- Traffic below the wake threshold (a parked car's heartbeat, a module waking the bus for a moment) keeps the CAN bridge live as before; the deep park only happens on a silent bus, and it starts again once the bus goes quiet.
+- The CPU minimum clock drops to **10 MHz** while awake, and the WiFi AP transmit power is trimmed.
+- Not while the analyzer, a learn or an OTA update is running, and not until CAN has been seen at least once since power-up — so on the bench, USB serial and flashing keep working.
 
-Use Aggressive mode when the car sits unused for days at a time and you want the absolute lowest standby current (~14 mA).
+`GET /api/settings` reports `lpParks` (deep parks since boot), `lpParkedS` (seconds parked) and `lpProbeWakes` (parks the 20 s probe ended instead of the wake line — should stay 0).
+
+Use Aggressive mode when the car sits unused for days at a time and you want the lowest standby current.
 
 ---
 

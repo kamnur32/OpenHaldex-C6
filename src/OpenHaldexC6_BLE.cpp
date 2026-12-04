@@ -685,6 +685,11 @@ static void bleTask(void *arg)
   }
 }
 
+bool bleIsRunning()
+{
+  return bleRunning;
+}
+
 void setupBLE()
 {
   if (blePasskey < 100000 || blePasskey > 999999)

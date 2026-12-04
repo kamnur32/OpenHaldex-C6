@@ -258,10 +258,11 @@ bool canTransmit(twai_handle_t bus, const twai_message_t *msg)
 //   RECOVERING  -> wait for the 128x11-recessive-bit recovery to complete.
 //   STOPPED     -> recovery finished (driver stops here); restart the bus.
 //
-// A STOPPED controller is always restarted. Nothing in the firmware stops a
-// controller on purpose (light sleep saves and restores it in the driver), so a
-// stopped one is either finishing our own bus-off recovery or has come back
-// stopped from a power-down, and in both cases nothing else will restart it.
+// A STOPPED controller is always restarted. The only deliberate stop is the
+// deep park (lpDeepPark() in OpenHaldexC6_IO.cpp), which runs in this same task
+// and restarts both controllers before it returns, so a stopped one seen here is
+// either finishing our own bus-off recovery or has come back stopped from a
+// power-down, and in both cases nothing else will restart it.
 // `isBusFailure` is owned here: it is set while any bus is unhealthy and
 // cleared once both controllers are running again.
 // ============================================================================

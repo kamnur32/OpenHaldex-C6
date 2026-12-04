@@ -1124,6 +1124,27 @@ V11.00.17 - (2026-12-03, BETA) Gen2 KWP login fix
           up to 103 bytes (15 frames = the A0/A1 block size). 5 bytes or fewer = one frame, as before.
           A missing answer to the key is now logged. Key (seed + 0x762B) and address 0x0A unchanged - both right.
           Found by the 2026-12-02 flash read-back study (Gen2 + Gen4 reports, independently). Not car-tested.
+
+V11.00.17 + deep park (local change on branch mini-deep-park, 2026-12-03; FW_VERSION left as is)
+        - CAN Sleep (Aggressive) rebuilt as a "deep park". Before: the transceivers went to standby with an
+          edge ISR on CAN_RX, but an edge interrupt is not a light-sleep wake source, the CAN controllers kept
+          running and several tasks wake every 10 ms, so the chip never stayed asleep; and after the first
+          edge (a module waking the bus for a moment) the transceivers stayed in normal mode until the next
+          drive. Now, while low power is SLEEPING and both buses have been silent for lowPowerDeepIdleMs
+          (10 s), both TWAI controllers stop, both TCAN1044s go to standby (RS held high with gpio_hold) and
+          the chip light-sleeps with every task frozen, woken by a LOW level on either CAN_RX (the standby
+          TCAN1044 pulls RXD low on the first frame). After a CAN_RX wake CAN is live at once and waits up
+          to 250 ms for a frame: one = stay live (bridge back within a few ms), none = back to sleep. A 20 s
+          timer wake does a 40 ms look as a safety net. Traffic below the wake threshold still keeps the bridge live
+          (stock-like), deep park only happens on a silent bus. The TOP power domain is held on so the
+          CAN_RX wake and the controllers survive light sleep.
+        - Not while: WiFi or BLE still up, analyzer, learn, OTA, or CAN never seen this power cycle (bench:
+          USB serial and flashing keep working). Three failed light sleeps turn it off until restart.
+        - setupIO() releases the RS pad holds first: a hold survives a watchdog / panic reset, which would
+          otherwise leave both transceivers in standby after a restart while parked.
+        - /api/settings: lpParks, lpParkedS, lpProbeWakes (parks the probe ended = the wake line missed a
+          frame; should stay 0).
+        - The CAN_RX edge ISRs, canWakeRequest and the 2 s notification wait are gone.
 */
 
 

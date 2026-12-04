@@ -147,7 +147,7 @@ extern twai_message_t txMessageHdx; // outgoing haldex message
 extern TaskHandle_t handleStandaloneFrames;     // our-frames scheduler (both modes; sends while ownFramesActive())
 extern TaskHandle_t handleBroadcastOpenHaldex;  // OpenHaldex CAN broadcast task (suspended in aggressive sleep)
 extern TaskHandle_t handleShowHaldexState;      // serial state logger (suspended in aggressive sleep)
-extern TaskHandle_t handleUpdateTriggers;       // notified by CAN_RX wake ISRs in aggressive sleep
+extern TaskHandle_t handleUpdateTriggers;       // the IO / low-power task (deep park runs inside it)
 
 // setup - main inputs
 
@@ -693,7 +693,7 @@ void resetFrameEditMask();                                // restore defaults fo
 bool frameEditKeepRequired();                             // switch back on the blocks a unit can't run without (true = changed)
 
 extern bool canSleepEnabled;    // runtime toggle for CAN-wake light sleep (UI/EEP)
-extern bool canSleepAggressive; // aggressive add-on: transceiver standby + DFS 10MHz + low WiFi TX power
+extern bool canSleepAggressive; // aggressive add-on: deep park when both buses are silent + DFS 10MHz + low WiFi TX power
 
 // Bench mode (PR #39, louij2): suppresses the CAN-wake WiFi sleep above while
 // bench testing over USB with no harness, so the AP doesn't drop mid-session.
@@ -707,7 +707,6 @@ extern bool benchMode;               // persisted (UI/EEP), default off
 // Bluetooth LE link to the DashCAN mobile app (see OpenHaldexC6_BLE.cpp).
 extern bool bleEnabled;      // persisted (UI/EEP), default on
 extern uint32_t blePasskey;  // 6-digit pairing code, required once a phone is bonded; random, persisted, never in backups
-extern volatile bool canWakeRequest; // set by CAN_RX GPIO ISR when transceivers in standby see bus activity
 
 extern bool rebootWiFi;
 extern bool lowPowerMode;
@@ -748,22 +747,24 @@ extern bool analyzerSerial; // Serial GVRET (1 Mbaud, SavvyCAN serial connection
 
 #define lowPowerWatchMs 300000UL // 5 min with no WiFi clients → sleep
 
-// --- CAN-wake light sleep --------------------------------------------------
-// When `canSleepEnabled` is set, after WiFi has been shut down AND both CAN
-// buses have been silent for `lowPowerDeepIdleMs`, the SoC enters light sleep.
-// Wake source = falling edge on either CAN_RX pin (SOF of any frame).
-#define lowPowerDeepIdleMs 10000UL // CAN-silent dwell before light sleep
-#define lowPowerProbeMs    5000UL  // probe window length (ms)
+// --- Deep park (CAN Sleep (Aggressive)) -------------------------------------
+// While LP_SLEEPING with canSleepAggressive set, once WiFi and BLE are down AND
+// both CAN buses have been silent for `lowPowerDeepIdleMs`, both TWAI
+// controllers stop, both TCAN1044s go to standby and the SoC light-sleeps
+// (everything frozen) until either CAN_RX goes low - the standby TCAN1044 pulls
+// RXD low on the first frame - or a 20 s safety-net probe. See lpDeepPark() in
+// OpenHaldexC6_IO.cpp.
+#define lowPowerDeepIdleMs 10000UL // both buses silent this long -> deep park
 
-// Aggressive CAN sleep: while LP_SLEEPING + aggressive, transceivers are
-// parked in standby (~10mA saved). Wake is purely interrupt-driven: a GPIO
-// ISR on each CAN_RX pin fires on the first falling edge (TCAN1044 pulls
-// RXD low on any bus activity, even in standby) and immediately brings the
-// transceivers back to normal mode. There is no periodic probe.
-// Wake threshold is configurable at runtime via lpWakeThresholdFps (UI slider, stored in EEP).
+// WiFi / BLE come back when the bus rate reaches the wake threshold, configurable
+// at runtime via lpWakeThresholdFps (UI slider, stored in EEP).
 // Default 1100 fps on chassis bus; Standalone uses a hardcoded 50 fps threshold.
-// Frames required = lpWakeThresholdFps * lowPowerProbeMs / 1000
 extern uint16_t lpWakeThresholdFps; // runtime wake threshold (fps), adjustable via UI
+
+// Deep park statistics since boot, in /api/settings (lpParks, lpParkedS, lpProbeWakes).
+extern uint32_t lpParkCount;      // times the module deep parked
+extern uint32_t lpParkedSeconds;  // total seconds spent parked
+extern uint32_t lpProbeWakeCount; // parks ended by the 20 s probe finding traffic: the CAN_RX wake missed it (should stay 0)
 
 // One-shot sleep auto-setup (offered for Gen5): measure the parked chassis bus
 // for 15 min, then wake threshold = average + SLEEP_CAL_MARGIN_FPS.

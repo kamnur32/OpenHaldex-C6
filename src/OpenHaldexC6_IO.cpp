@@ -3,16 +3,31 @@
 #include <OpenHaldexC6_WiFi.h>
 #include <OpenHaldexC6_OTA.h> // otaWebClientActive(): bridge-mode browsers hold WiFi up
 #include <OpenHaldexC6_Analyzer.h> // setAnalyzerMode(): enabling the controller leaves analyzer mode
+#include <OpenHaldexC6_BLE.h>      // bleIsRunning(): the radio has to be down before the chip sleeps
+#include <OpenHaldexC6_Calculations.h> // haldexLearnActive / longLearnActive: never park mid-learn
 #include "esp_pm.h"                // release/take the no-light-sleep lock around deliberate sleep
+#include "esp_sleep.h"             // deep park: explicit light sleep, woken by CAN_RX
+#include "esp_timer.h"             // deep park: time asleep (esp_timer keeps counting through light sleep)
 
 // ---- Defines -------------------------------------------------------------------
 
-// Low-power state: 
+// Low-power state:
 //   WATCHING = WiFi Active, Normal IO
-//   SLEEPING = WiFi Off, LED off, and (if canSleepAggressive) CAN transceivers in standby
-//   using GPIO ISR Wake on the CAN_RX pins.
+//   SLEEPING = WiFi, Bluetooth and LED off. With canSleepAggressive the module also
+//              "deep parks" whenever both buses are silent (see lpDeepPark()).
 #define LP_WATCHING 0
 #define LP_SLEEPING 1
+
+// Deep park (CAN Sleep (Aggressive)). While SLEEPING with both buses silent for
+// lowPowerDeepIdleMs, both TWAI controllers are stopped, both TCAN1044s go to
+// standby and the whole chip light-sleeps - every task frozen, no timer wake-ups
+// - until the first frame on either bus pulls a CAN_RX pin low. The CAN bridge
+// is back within a couple of milliseconds of that edge.
+#define LP_PARK_SETTLE_MS 2           // transceivers just went to standby: let RXD settle before trusting it
+#define LP_PARK_CONFIRM_MS 250         // after a CAN_RX wake: CAN live up to this long for a frame (a slow
+                                       // heartbeat keeps the bridge up); none = it was a glitch, sleep again
+#define LP_PARK_PROBE_S 20             // safety net: wake this often even if no edge came...
+#define LP_PARK_PROBE_LISTEN_MS 40     // ...and listen this long
 
 // ---- Statics -------------------------------------------------------------------
 
@@ -35,8 +50,9 @@ static bool everSawCANThisSession = false;
 
 // Aggressive-mode state.
 static bool     lpTransceiversStandby = false; // CAN_RS pins driven high (TCAN1044 standby)
-static bool     lpWakeIsrAttached     = false; // GPIO ISRs currently armed on CAN_RX
 static bool     lpTasksSuspended      = false; // background periodic tasks parked
+static uint32_t lpAwakeSinceMs        = 0;     // SLEEPING began, or CAN last came back from a park
+static bool     lpParkDisabled        = false; // light sleep kept failing: stop trying until reboot
 
 // Background tasks paused while LP_SLEEPING + aggressive. None of these have
 // anything useful to do without bus traffic - frame generators TX into a
@@ -66,61 +82,199 @@ static void pmAllowLightSleep(bool allow)
     esp_pm_lock_acquire(lk);
 }
 
-// GPIO ISRs - fire on the first falling edge of CAN_RX while the
-// transceivers are parked in standby. The TCAN1044 in standby still drives
-// RXD low on any valid bus activity, so this gives us a microsecond-scale
-// wake without ever having to power the transceiver up to look. We flag the
-// request and notify updateTriggers so it can act immediately. This is the
-// only wake path in aggressive mode - there is no periodic probe.
-static void IRAM_ATTR onCanWakeEdge()
-{
-  canWakeRequest = true;
-  if (handleUpdateTriggers)
-  {
-    BaseType_t higherPriorityTaskWoken = pdFALSE;
-    vTaskNotifyGiveFromISR(handleUpdateTriggers, &higherPriorityTaskWoken);
-    portYIELD_FROM_ISR(higherPriorityTaskWoken);
-  }
-}
-
-static void lpAttachWakeIsrs()
-{
-  if (lpWakeIsrAttached) return;
-  attachInterrupt(digitalPinToInterrupt(CAN0_RX), onCanWakeEdge, FALLING);
-  attachInterrupt(digitalPinToInterrupt(CAN1_RX), onCanWakeEdge, FALLING);
-  lpWakeIsrAttached = true;
-}
-
-static void lpDetachWakeIsrs()
-{
-  if (!lpWakeIsrAttached) return;
-  detachInterrupt(digitalPinToInterrupt(CAN0_RX));
-  detachInterrupt(digitalPinToInterrupt(CAN1_RX));
-  lpWakeIsrAttached = false;
-}
-
-// TCAN1044: RS pin HIGH = standby (RXD reflects wake events, very low current draw);
-//           RS pin LOW  = normal operation. ISRs are armed BEFORE entering
-// standby so we never miss the first SOF edge, and torn down AFTER leaving
-// standby so the TWAI driver has uncontested ownership of the RX pin.
+// TCAN1044: RS pin HIGH = standby (only its low-power wake receiver runs, a few uA;
+//           it pulls RXD low on bus activity), RS pin LOW = normal operation.
+// In standby the pins are latched with gpio_hold so the level survives light sleep
+// whatever the sleep GPIO setup does to ordinary outputs (the TCAN1044's own pull-up
+// on RS would also keep it in standby).
 static void lpSetTransceiverStandby(bool standby)
 {
   if (standby == lpTransceiversStandby) return;
   if (standby)
   {
-    canWakeRequest = false;
-    lpAttachWakeIsrs();
     digitalWrite(CAN0_RS, HIGH);
     digitalWrite(CAN1_RS, HIGH);
+    gpio_hold_en((gpio_num_t)CAN0_RS);
+    gpio_hold_en((gpio_num_t)CAN1_RS);
   }
   else
   {
+    gpio_hold_dis((gpio_num_t)CAN0_RS); // release first: a held pin ignores writes
+    gpio_hold_dis((gpio_num_t)CAN1_RS);
     digitalWrite(CAN0_RS, LOW);
     digitalWrite(CAN1_RS, LOW);
-    lpDetachWakeIsrs();
-    canWakeRequest = false;
   }
   lpTransceiversStandby = standby;
+}
+
+// ---- Deep park -----------------------------------------------------------------
+//
+// The old Aggressive mode put the transceivers in standby and waited for an edge
+// ISR. An edge interrupt is not a light-sleep wake source (only a level is), the
+// CAN controllers stayed running and several tasks wake every 10 ms, so the chip
+// never stayed asleep for long. And once one edge had come (a module waking the
+// bus for a moment, the alarm, the key nearby), the transceivers stayed in normal
+// mode until the next drive. Deep park instead stops CAN outright and sleeps the
+// whole chip with a level wake on both CAN_RX pins.
+
+// Neither bus has carried a frame for `ms`.
+static bool lpBusesQuietFor(uint32_t now, uint32_t ms)
+{
+  const uint32_t c = lastCANChassisTick; // copies: the CAN tasks write these
+  const uint32_t h = lastCANHaldexTick;
+  return (c == 0 || (now - c) >= ms) && (h == 0 || (now - h) >= ms);
+}
+
+// Stop both controllers (nothing can be sent while parked, and twai_stop also
+// drops the driver's power-management lock), then put both transceivers in
+// standby. Changes nothing and returns false if a controller isn't running -
+// mid bus-off recovery canBusRecovery() owns it.
+static bool lpParkCan()
+{
+  twai_status_info_t s0 = {}, s1 = {};
+  if (twai_get_status_info_v2(twaiBus0, &s0) != ESP_OK || twai_get_status_info_v2(twaiBus1, &s1) != ESP_OK)
+    return false;
+  if (s0.state != TWAI_STATE_RUNNING || s1.state != TWAI_STATE_RUNNING)
+    return false;
+  if (twai_stop_v2(twaiBus0) != ESP_OK)
+    return false;
+  if (twai_stop_v2(twaiBus1) != ESP_OK)
+  {
+    twai_start_v2(twaiBus0);
+    return false;
+  }
+  lpSetTransceiverStandby(true);
+  return true;
+}
+
+// Transceivers back to normal first, so the controllers start on a live bus.
+static void lpUnparkCan()
+{
+  lpSetTransceiverStandby(false);
+  twai_start_v2(twaiBus0); // INVALID_STATE (already running) is harmless
+  twai_start_v2(twaiBus1);
+}
+
+// CAN live for up to `ms`: did either bus deliver a frame? Returns at the first one.
+static bool lpCanHeard(uint32_t ms)
+{
+  const uint32_t c0 = lpChassisFrameCount;
+  const uint32_t h0 = lpHaldexFrameCount;
+  for (uint32_t waited = 0; waited < ms; waited += 5)
+  {
+    vTaskDelay(pdMS_TO_TICKS(5));
+    if (lpChassisFrameCount != c0 || lpHaldexFrameCount != h0)
+      return true;
+  }
+  return false;
+}
+
+// Deep park only once it can't get in anyone's way.
+static bool lpParkAllowed(uint32_t now)
+{
+  if (lpParkDisabled || !everSawCANThisSession)
+    return false; // bench (never harnessed this power cycle): keep USB serial and flashing usable
+  if (WiFi.getMode() != WIFI_OFF || bleIsRunning())
+    return false; // loop() and the BLE task take the radios down; wait for them
+  if (analyzerMode || analyzerSerial || haldexLearnActive || longLearnActive || isOTAUpdateInProgress())
+    return false;
+  if ((now - lpAwakeSinceMs) < lowPowerDeepIdleMs)
+    return false; // just went SLEEPING or just woke: give the bus a fair chance first
+  return lpBusesQuietFor(now, lowPowerDeepIdleMs);
+}
+
+// Park CAN and sleep the chip until either bus has traffic again. Runs in the
+// updateTriggers task and blocks it (the rest of the system is frozen while the
+// chip sleeps, and runs normally in the short listens). Returns with both
+// controllers running and both transceivers in normal mode, i.e. the bridge live.
+static void lpDeepPark()
+{
+  if (!lpParkCan())
+    return;
+
+  lpParkCount = lpParkCount + 1;
+  DEBUG("Low power: both buses silent %lu s - CAN parked, chip asleep until the next frame",
+        (unsigned long)(lowPowerDeepIdleMs / 1000UL));
+  const int64_t parkedAtUs = esp_timer_get_time();
+  uint8_t sleepFailures = 0;
+
+  while (true)
+  {
+    vTaskDelay(pdMS_TO_TICKS(LP_PARK_SETTLE_MS));
+    const bool rxIdle = gpio_get_level((gpio_num_t)CAN0_RX) == 1 && gpio_get_level((gpio_num_t)CAN1_RX) == 1;
+
+    esp_err_t sleepErr = ESP_FAIL;
+    int64_t sleptUs = 0;
+    if (rxIdle)
+    {
+      // Wake on either CAN_RX going low (the standby TCAN1044 pulls it low on the
+      // first frame), or after LP_PARK_PROBE_S as a safety net. Automatic light
+      // sleep leaves its own timer armed, so set the timer fresh.
+      esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
+      gpio_wakeup_enable((gpio_num_t)CAN0_RX, GPIO_INTR_LOW_LEVEL);
+      gpio_wakeup_enable((gpio_num_t)CAN1_RX, GPIO_INTR_LOW_LEVEL);
+      esp_sleep_enable_gpio_wakeup();
+      esp_sleep_enable_timer_wakeup((uint64_t)LP_PARK_PROBE_S * 1000000ULL);
+#if SOC_PM_SUPPORT_TOP_PD
+      // CAN_RX are ordinary (not LP) GPIOs: their wake logic and the TWAI controllers
+      // live in the TOP domain, so it stays powered in light sleep. Set once and left on.
+      static bool topDomainHeld = false;
+      if (!topDomainHeld)
+      {
+        topDomainHeld = esp_sleep_pd_config(ESP_PD_DOMAIN_TOP, ESP_PD_OPTION_ON) == ESP_OK;
+      }
+#endif
+      const int64_t t0 = esp_timer_get_time();
+      sleepErr = esp_light_sleep_start();
+      sleptUs = esp_timer_get_time() - t0;
+      esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_GPIO);
+      esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
+      gpio_wakeup_disable((gpio_num_t)CAN0_RX); // also sets their interrupt type back to disabled
+      gpio_wakeup_disable((gpio_num_t)CAN1_RX);
+    }
+
+    // Whatever woke us - a frame, the probe timer, a glitch - look with CAN live.
+    // Slept the whole probe period = the timer: a short look will do. Anything
+    // else came off a CAN_RX line: give a slow bus time to show its next frame.
+    const bool probeWake = sleepErr == ESP_OK && sleptUs >= (int64_t)LP_PARK_PROBE_S * 1000000LL - 100000LL;
+    lpUnparkCan();
+    if (lpCanHeard(probeWake ? LP_PARK_PROBE_LISTEN_MS : LP_PARK_CONFIRM_MS))
+    {
+      if (probeWake)
+      {
+        // Asleep the full probe period while the bus was busy: the wake line missed it.
+        lpProbeWakeCount = lpProbeWakeCount + 1;
+        DEBUG("Low power: the %d s probe found CAN traffic - the CAN_RX wake did not fire", LP_PARK_PROBE_S);
+      }
+      break; // traffic: stay live
+    }
+
+    if (!rxIdle)
+      break; // a CAN_RX pin held low with no frames: stay awake, updateTriggers retries later
+
+    if (sleepErr != ESP_OK)
+    {
+      // Refused or failed with the bus idle. Never spin on it.
+      if (++sleepFailures >= 3)
+      {
+        lpParkDisabled = true;
+        DEBUG("Low power: light sleep failed %d times (err %d) - deep park off until restart",
+              (int)sleepFailures, (int)sleepErr);
+        break;
+      }
+    }
+    else
+    {
+      sleepFailures = 0;
+    }
+
+    if (!lpParkCan())
+      break; // couldn't stop a controller: stay live, retry later
+  }
+
+  lpParkedSeconds = lpParkedSeconds + (uint32_t)((esp_timer_get_time() - parkedAtUs) / 1000000LL);
+  DEBUG("Low power: CAN live again (parked %lu s)",
+        (unsigned long)((esp_timer_get_time() - parkedAtUs) / 1000000LL));
 }
 
 static void lpSuspendBackgroundTasks()
@@ -156,6 +310,10 @@ static void lpResumeBackgroundTasks()
 void setupIO()
 {
   // using the TCAN1044 for CAN control
+  // A pad hold survives a watchdog / panic reset: if the unit restarted while deep
+  // parked, RS would still be latched high (standby) and the writes below ignored.
+  gpio_hold_dis((gpio_num_t)CAN0_RS);
+  gpio_hold_dis((gpio_num_t)CAN1_RS);
   pinMode(CAN0_RS, OUTPUT);   // gpio for controlling can_0 state - enabled or disabled
   pinMode(CAN1_RS, OUTPUT);   // gpio for controlling can_0 slope - enabled or disabled
   digitalWrite(CAN0_RS, LOW); // set chip enable
@@ -474,17 +632,17 @@ void updateTriggers(void *arg)
           {
             lowPowerMode = true;
             lpState = LP_SLEEPING;
+            lpAwakeSinceMs = now;
             pmAllowLightSleep(true);
             DEBUG("Low power: no clients + CAN idle (%lu fps) - shutting down WiFi+LED%s",
                   (unsigned long)(isStandalone ? lpHaldexFps : lpChassisFps),
-                  canSleepAggressive ? " + transceivers standby (ISR wake)" : "");
+                  canSleepAggressive ? " (deep park once both buses are silent)" : "");
             strip.setLedColorData(ledChannel, 0, 0, 0);
             strip.show();
-            // Aggressive: shutdown transceivers immediately and suspend background
-            // periodic tasks. Wake is purely ISR-driven on the CAN_RX pins.
+            // Aggressive: park the background periodic tasks. The transceivers are
+            // left to lpDeepPark(), which only runs once both buses are silent.
             if (canSleepAggressive)
             {
-              lpSetTransceiverStandby(true);
               lpSuspendBackgroundTasks();
             }
           }
@@ -496,25 +654,6 @@ void updateTriggers(void *arg)
         break;
 
       case LP_SLEEPING:
-        // Aggressive: ISR-driven wake. The CAN_RX GPIO ISR sets
-        // canWakeRequest on the first falling edge from the (standby)
-        // transceiver; we then bring the transceivers live so the fps path
-        // can confirm real traffic and exit to LP_WATCHING.
-        if (canSleepAggressive)
-        {
-          if (lpTransceiversStandby && canWakeRequest)
-          {
-            lpSetTransceiverStandby(false);
-            DEBUG("LP aggressive: RX edge detected - transceivers live");
-          }
-        }
-        else if (lpTransceiversStandby)
-        {
-          // Aggressive was disabled while sleeping - restore normal mode.
-          lpSetTransceiverStandby(false);
-          lpResumeBackgroundTasks();
-        }
-
         if (canActive)
         {
           // Ensure transceivers are back to normal before we re-enable WiFi/IO.
@@ -529,7 +668,29 @@ void updateTriggers(void *arg)
                 (unsigned)lpWakeThresholdFps);
           rebootWiFi = true;
         }
-        // CPU auto-sleeps via esp_pm_configure(light_sleep_enable=true) in main.cpp.
+        else if (canSleepAggressive)
+        {
+          // Some traffic below the wake threshold (a parked car's heartbeat, a module
+          // waking the bus for a moment): stay bridged, CPU auto-sleeping between
+          // frames. Both buses silent long enough: deep park until the next frame.
+          if (lpParkAllowed(now))
+          {
+            lpDeepPark(); // blocks until traffic, returns with the bridge live
+            // The time asleep belongs to no rate window: start a fresh one, so the
+            // first fps reading after a wake covers a whole second of live bus.
+            const uint32_t t = millis();
+            lpAwakeSinceMs = t;
+            lpLastFpsCheck = t;
+            lpLastChassisSnap = lpChassisFrameCount;
+            lpLastHaldexSnap = lpHaldexFrameCount;
+          }
+        }
+        else if (lpTasksSuspended)
+        {
+          // Aggressive was switched off while sleeping.
+          lpResumeBackgroundTasks();
+        }
+        // Between parks the CPU auto-sleeps via esp_pm_configure(light_sleep_enable=true) in main.cpp.
         break;
       }
     }
@@ -608,19 +769,8 @@ void updateTriggers(void *arg)
       strip.show(); // Update the LED strip to reflect the new colour settings
     }
 
-    // Aggressive sleep: block on a task notification with a long timeout
-    // instead of polling every 500ms. The CAN_RX wake ISRs give a
-    // notification on any bus activity, so wake latency stays ~ISR + 1
-    // tick. The timeout caps how long we sit idle if no edge ever fires
-    // (safety-net probe + sanity check).
-    if (canSleepAggressive && lowPowerMode)
-    {
-      // 2s timeout aligns with the safety-net probe cadence.
-      ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2000));
-    }
-    else
-    {
-      vTaskDelay(updateTriggersRefresh / portTICK_PERIOD_MS);
-    }
+    // While deep parked this task sits inside lpDeepPark(); otherwise the normal
+    // refresh. (The 2 s notification wait the old edge ISRs used is gone with them.)
+    vTaskDelay(updateTriggersRefresh / portTICK_PERIOD_MS);
   }
 }

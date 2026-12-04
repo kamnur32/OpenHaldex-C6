@@ -15,7 +15,7 @@ twai_message_t txMessageHdx; // outgoing haldex message
 TaskHandle_t handleStandaloneFrames = nullptr; // our-frames scheduler (both modes; sends while ownFramesActive())
 TaskHandle_t handleBroadcastOpenHaldex = nullptr; // OpenHaldex CAN broadcast task (suspended in aggressive sleep)
 TaskHandle_t handleShowHaldexState     = nullptr; // serial state logger (suspended in aggressive sleep)
-TaskHandle_t handleUpdateTriggers      = nullptr; // notified by CAN_RX wake ISRs in aggressive sleep
+TaskHandle_t handleUpdateTriggers      = nullptr; // the IO / low-power task (deep park runs inside it)
 
 // for EEP
 Preferences pref; // for EEPROM / storing settings
@@ -479,11 +479,13 @@ const FrameEditBlock frameEditBlocks[] = {
 const uint16_t frameEditBlockCount = sizeof(frameEditBlocks) / sizeof(frameEditBlocks[0]);
 
 bool canSleepEnabled = true;
-bool canSleepAggressive = false; // opt-in: transceiver standby + DFS floor 10MHz + low WiFi TX power
+bool canSleepAggressive = false; // opt-in: deep park (CAN off, chip light-sleeping) + DFS floor 10MHz + low WiFi TX power
 bool benchMode = false;          // opt-in: hold WiFi up on the bench until real CAN traffic is seen
 bool bleEnabled = true;          // BLE link to the DashCAN app
 uint32_t blePasskey = 0;         // 0 = not made yet; setupBLE() generates one
-volatile bool canWakeRequest = false; // ISR-set wake flag when transceivers in standby see bus activity
+uint32_t lpParkCount = 0;      // deep park statistics since boot (see OpenHaldexC6_defs.h)
+uint32_t lpParkedSeconds = 0;
+uint32_t lpProbeWakeCount = 0;
 uint16_t lpWakeThresholdFps = 1100; // wake threshold fps; default 1100 — user adjustable via UI
 uint8_t sleepCalState = SLEEP_CAL_NONE;
 uint16_t sleepCalAvgFps = 0;
