@@ -1,0 +1,67 @@
+name: Build firmware
+
+# Compiles the firmware and the web UI image on every push and pull request, so a
+# change that doesn't build shows up straight away. The .bin files are attached to
+# each run (Actions tab > the run > Artifacts).
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # The platform, toolchain and the libraries custom_sdkconfig rebuilds (~2 GB,
+      # the slow part of a first build) are kept between runs.
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
+          restore-keys: pio-${{ runner.os }}-
+
+      - name: Install PlatformIO
+        run: pip install --upgrade platformio
+
+      # platformio.ini pins its own core folder on a Windows drive (C:/...); on the
+      # build machine use the default one instead. Only this checkout is changed.
+      - name: Use the default PlatformIO folder
+        run: sed -i '/^core_dir[[:space:]]*=/d' platformio.ini
+
+      - name: Build firmware
+        run: pio run -e esp32c6
+
+      - name: Build web UI image
+        run: pio run -e esp32c6 -t buildfs
+
+      - name: Collect files
+        run: |
+          mkdir -p out
+          for f in firmware.bin littlefs.bin bootloader.bin partitions.bin; do
+            cp ".pio/build/esp32c6/$f" out/
+          done
+          ls -l out
+          (cd out && sha256sum *.bin | tee SHA256SUMS)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openhaldex-c6-build-${{ github.run_number }}
+          path: out/
+          if-no-files-found: error
