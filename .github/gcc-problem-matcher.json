@@ -1,0 +1,27 @@
+{
+  "problemMatcher": [
+    {
+      "owner": "gcc-error",
+      "pattern": [
+        {
+          "regexp": "^(.*?):(\\d+):(\\d+):\\s+(?:fatal\\s+)?(error):\\s+(.*)$",
+          "file": 1,
+          "line": 2,
+          "column": 3,
+          "severity": 4,
+          "message": 5
+        }
+      ]
+    },
+    {
+      "owner": "ld-error",
+      "pattern": [
+        {
+          "regexp": "^(.*?):\\(.*\\):\\s+(undefined reference to .*)$",
+          "file": 1,
+          "message": 2
+        }
+      ]
+    }
+  ]
+}

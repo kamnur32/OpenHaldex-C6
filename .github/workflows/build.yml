@@ -2,7 +2,14 @@ name: Build firmware
 
 # Compiles the firmware and the web UI image on every push and pull request, so a
 # change that doesn't build shows up straight away. The .bin files are attached to
-# each run (Actions tab > the run > Artifacts).
+# each run (Actions tab > the run > Artifacts), with full-flash-0x0.bin: the whole
+# flash in one file, for a new board (flash it at address 0x0).
+#
+# Gen5 edition: a push to the gen5 branch whose version is not published yet becomes
+# an OTA release on the gen5-ota branch, which the controller's OTA page reads
+# (tools/gen5_release.py; how to make one: CHANGELOG-GEN5.md).
+#
+# A failed build puts its error lines on the run's summary page as annotations.
 
 on:
   push:
@@ -20,6 +27,8 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    permissions:
+      contents: write # only the OTA publish step writes (to gen5-ota, on a push to gen5)
 
     steps:
       - uses: actions/checkout@v4
@@ -38,7 +47,8 @@ jobs:
           restore-keys: pio-${{ runner.os }}-
 
       - name: Install PlatformIO
-        run: pip install --upgrade platformio
+        id: pip
+        run: pip install --upgrade platformio 2>&1 | tee pip.log
 
       # platformio.ini pins its own core folder on a Windows drive (C:/...); on the
       # build machine use the default one instead. Only this checkout is changed.
@@ -46,10 +56,14 @@ jobs:
         run: sed -i '/^core_dir[[:space:]]*=/d' platformio.ini
 
       - name: Build firmware
-        run: pio run -e esp32c6
+        id: fw
+        run: |
+          echo "::add-matcher::.github/gcc-problem-matcher.json"
+          pio run -e esp32c6 2>&1 | tee build.log
 
       - name: Build web UI image
-        run: pio run -e esp32c6 -t buildfs
+        id: fs
+        run: pio run -e esp32c6 -t buildfs 2>&1 | tee buildfs.log
 
       - name: Collect files
         run: |
@@ -57,6 +71,7 @@ jobs:
           for f in firmware.bin littlefs.bin bootloader.bin partitions.bin; do
             cp ".pio/build/esp32c6/$f" out/
           done
+          python3 tools/gen5_release.py factory --bins out
           ls -l out
           (cd out && sha256sum *.bin | tee SHA256SUMS)
 
@@ -65,3 +80,36 @@ jobs:
           name: openhaldex-c6-build-${{ github.run_number }}
           path: out/
           if-no-files-found: error
+
+      # Only a version that isn't on gen5-ota yet is published; pushes that don't bump
+      # the version just build. The first release creates the branch.
+      - name: Publish the OTA release (gen5, new version only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/gen5'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git fetch --depth=1 origin gen5-ota; then
+            git worktree add --detach ota FETCH_HEAD
+          else
+            git worktree add --orphan -b gen5-ota ota
+          fi
+          python3 tools/gen5_release.py publish --bins out --ota-dir ota/Releases --commit "$GITHUB_SHA"
+          ver=$(python3 -c 'import json; print(json.load(open("data/version.json"))["fs"])')
+          cd ota
+          if [ -n "$(git status --porcelain)" ]; then
+            git add -A
+            git commit -q -m "OTA release V$ver (built from ${GITHUB_SHA::7})"
+            git push origin HEAD:refs/heads/gen5-ota
+          fi
+
+      - name: Report what went wrong
+        if: failure()
+        env:
+          PIP: ${{ steps.pip.outcome }}
+          FW: ${{ steps.fw.outcome }}
+          FS: ${{ steps.fs.outcome }}
+        run: |
+          [ "$PIP" = failure ] && python3 tools/ci_report.py pip.log "PlatformIO install"
+          [ "$FW" = failure ] && python3 tools/ci_report.py build.log "Firmware build"
+          [ "$FS" = failure ] && python3 tools/ci_report.py buildfs.log "Web UI image"
+          true
